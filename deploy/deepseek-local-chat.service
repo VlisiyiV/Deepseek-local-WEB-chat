@@ -1,0 +1,27 @@
+# systemd 单元示例：按实际路径修改 WorkingDirectory / ExecStart
+[Unit]
+Description=deepseek-local-chat (shared DeepSeek chat with login)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=deepseek-local-chat
+StateDirectoryMode=0700
+WorkingDirectory=/opt/deepseek-local-chat
+ExecStart=/usr/bin/node /opt/deepseek-local-chat/server/server.mjs --port 9780 --root /opt/deepseek-local-chat/app
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
