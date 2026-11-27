@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { request as httpsRequest } from 'node:https'
+import { request as httpRequest } from 'node:http'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import path from 'node:path'
@@ -18,9 +19,14 @@ import { fileURLToPath } from 'node:url'
 import {
   DATA_DIR,
   getApiKey,
+  getApiBaseUrl,
+  getApiModel,
   getInitialPassword,
+  isSetupRequired,
   loadConfig,
   setApiKey,
+  setApiBaseUrl,
+  setApiModel,
   setPassword,
   verifyPassword,
   getConfig,
@@ -46,7 +52,7 @@ import {
   summaries,
   upsertSession,
 } from './store.mjs'
-import { adminPage, loginPage } from './pages.mjs'
+import { adminPage, loginPage, setupPage } from './pages.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const argv = process.argv.slice(2)
@@ -294,7 +300,17 @@ const proxyApi = (req, res, pathname) => {
     return
   }
   const upstreamPath = pathname.replace(/^\/api\/deepseek/, '') || '/'
-  const target = new URL(upstreamPath, 'https://api.deepseek.com')
+  const baseUrl = getApiBaseUrl().replace(/\/+$/, '')
+  // 直接用字符串拼接，避免 new URL('/x', 'https://h/v1') 丢掉 base 的路径前缀
+  let target
+  try {
+    target = new URL(baseUrl + upstreamPath)
+  } catch {
+    sendJson(res, 500, { error: { message: 'API 地址配置无效：' + baseUrl } })
+    return
+  }
+  const isHttps = target.protocol === 'https:'
+  const sendUpstream = isHttps ? httpsRequest : httpRequest
   const headers = {}
   for (const [key, value] of Object.entries(req.headers)) {
     if (['host', 'cookie', 'authorization', 'x-api-key', 'connection', 'keep-alive', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length'].includes(key)) continue
@@ -305,43 +321,88 @@ const proxyApi = (req, res, pathname) => {
   headers['x-api-key'] = apiKey
   if (headers.origin) delete headers.origin
 
-  const upstream = httpsRequest(
-    {
-      protocol: 'https:',
-      hostname: target.hostname,
-      port: 443,
-      path: target.pathname + target.search,
-      method: req.method,
-      headers,
-    },
-    (upstreamRes) => {
-      const responseHeaders = { ...upstreamRes.headers }
-      delete responseHeaders['transfer-encoding']
-      delete responseHeaders.connection
-      responseHeaders['x-accel-buffering'] = 'no'
-      res.writeHead(upstreamRes.statusCode || 502, responseHeaders)
-      upstreamRes.pipe(res)
-      upstreamRes.on('error', () => res.destroy())
-    }
-  )
-  upstream.on('error', (error) => {
+  const options = {
+    protocol: target.protocol,
+    hostname: target.hostname,
+    port: target.port || (isHttps ? 443 : 80),
+    path: target.pathname + target.search,
+    method: req.method,
+    headers,
+  }
+
+  const onResponse = (upstreamRes) => {
+    const responseHeaders = { ...upstreamRes.headers }
+    delete responseHeaders['transfer-encoding']
+    delete responseHeaders.connection
+    responseHeaders['x-accel-buffering'] = 'no'
+    res.writeHead(upstreamRes.statusCode || 502, responseHeaders)
+    upstreamRes.pipe(res)
+    upstreamRes.on('error', () => res.destroy())
+  }
+
+  const onError = (error) => {
     if (!res.headersSent) {
-      sendJson(res, 502, { error: { message: '连接 DeepSeek 失败：' + error.message } })
+      sendJson(res, 502, { error: { message: '连接上游 API 失败（' + target.host + '）：' + error.message } })
     } else {
       res.destroy()
     }
-  })
+  }
+
+  const modelOverride = getApiModel()
+  const isJsonPost =
+    req.method === 'POST' &&
+    String(req.headers['content-type'] || '').includes('application/json')
+
+  // 配置了模型名时，改写请求体里的 model 字段（便于对接非 DeepSeek 官方端点）
+  if (modelOverride && isJsonPost) {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      chunks.push(chunk)
+      size += chunk.length
+      if (size > MAX_JSON_BODY) req.destroy()
+    })
+    req.on('end', () => {
+      let body = Buffer.concat(chunks).toString('utf8')
+      try {
+        const parsed = JSON.parse(body)
+        parsed.model = modelOverride
+        body = JSON.stringify(parsed)
+      } catch {
+        // 非 JSON 就原样转发
+      }
+      const payload = Buffer.from(body, 'utf8')
+      headers['content-length'] = payload.length
+      splitBufferSafely(payload)
+    })
+    req.on('aborted', () => {})
+    return
+  }
+
+  const upstream = sendUpstream(options, onResponse)
+  upstream.on('error', onError)
   req.pipe(upstream)
   req.on('aborted', () => upstream.destroy())
   res.on('close', () => {
     if (!res.writableEnded) upstream.destroy()
   })
+
+  function splitBufferSafely(payload) {
+    const up = sendUpstream(options, onResponse)
+    up.on('error', onError)
+    up.end(payload)
+    res.on('close', () => {
+      if (!res.writableEnded) up.destroy()
+    })
+  }
 }
 
 const adminOverview = (session) => ({
   devices: listDevices(session.id),
   stats: stats(),
   apiKeySet: Boolean(getApiKey()),
+  apiBaseUrl: getApiBaseUrl(),
+  apiModel: getApiModel(),
 })
 
 const handler = async (req, res) => {
@@ -382,6 +443,35 @@ const handler = async (req, res) => {
     if (pathname.startsWith('/brand/') && req.method === 'GET') {
       await serveFile(req, res, pathname)
       return
+    }
+    // ---- 尚未设置管理员密码：只提供首次设置界面 ----
+    if (isSetupRequired()) {
+      if (pathname === '/api/setup' && req.method === 'POST') {
+        if (!sameOrigin(req)) {
+          sendJson(res, 403, { error: '非法来源' })
+          return
+        }
+        const body = await readJson(req)
+        const password = typeof body.password === 'string' ? body.password : ''
+        if (password.length < 8) {
+          sendJson(res, 400, { error: '密码至少 8 位' })
+          return
+        }
+        setPassword(password)
+        const created = createSession(req.headers['user-agent'] || '', ip)
+        res.setHeader('set-cookie', sessionCookie(created.id, isSecure(req)))
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      if (pathname.startsWith('/api/')) {
+        sendJson(res, 428, { error: '尚未完成初始化' })
+        return
+      }
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(setupPage())
+        return
+      }
     }
     // 登录界面已改为聊天页内的弹窗，旧地址直接回首页
     if (pathname === '/login') {
@@ -454,6 +544,28 @@ const handler = async (req, res) => {
       }
       setApiKey(apiKey)
       sendJson(res, 200, { ok: true, apiKeySet: Boolean(apiKey) })
+      return
+    }
+    if (pathname === '/api/admin/api-config' && req.method === 'POST') {
+      const body = await readJson(req)
+      const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : ''
+      const model = typeof body.model === 'string' ? body.model.trim() : ''
+      if (baseUrl) {
+        let parsed
+        try {
+          parsed = new URL(baseUrl)
+        } catch {
+          sendJson(res, 400, { error: 'API 地址格式不正确' })
+          return
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          sendJson(res, 400, { error: 'API 地址必须是 http(s) 链接' })
+          return
+        }
+      }
+      setApiBaseUrl(baseUrl)
+      setApiModel(model)
+      sendJson(res, 200, { ok: true, apiBaseUrl: getApiBaseUrl(), apiModel: getApiModel() })
       return
     }
     if (pathname === '/api/admin/password' && req.method === 'POST') {
@@ -645,7 +757,11 @@ for (const target of targets) {
 
 console.log('数据目录: ' + DATA_DIR)
 const initial = getInitialPassword()
-if (initial) {
+if (isSetupRequired()) {
+  console.log('='.repeat(56))
+  console.log('首次启动：请用浏览器打开并设置管理员密码')
+  console.log('='.repeat(56))
+} else if (initial) {
   console.log('='.repeat(56))
   console.log('初始管理员密码: ' + initial)
   console.log('已保存到 ' + path.join(DATA_DIR, 'initial-password.txt'))
@@ -654,3 +770,4 @@ if (initial) {
   console.log('管理员密码: 已配置（可在 /admin 修改）')
 }
 console.log('API Key: ' + (getApiKey() ? '已配置' : '未配置（登录后到 /admin 设置）'))
+console.log('上游 API: ' + getApiBaseUrl() + (getApiModel() ? '  模型覆盖: ' + getApiModel() : ''))

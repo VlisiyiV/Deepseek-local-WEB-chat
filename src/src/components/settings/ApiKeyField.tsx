@@ -29,13 +29,21 @@ export const SharedApiKeyField = () => {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com')
+  const [model, setModel] = useState('')
+  const [savingConfig, setSavingConfig] = useState(false)
+  const [configNotice, setConfigNotice] = useState('')
+  const [configError, setConfigError] = useState('')
 
   useEffect(() => {
     let alive = true
-    void fetch('/api/me')
+    void fetch('/api/admin/overview')
       .then((response) => (response.ok ? response.json() : null))
-      .then((data: { apiKeySet?: boolean } | null) => {
-        if (alive) setConfigured(Boolean(data?.apiKeySet))
+      .then((data: { apiKeySet?: boolean; apiBaseUrl?: string; apiModel?: string } | null) => {
+        if (!alive) return
+        setConfigured(Boolean(data?.apiKeySet))
+        if (typeof data?.apiBaseUrl === 'string' && data.apiBaseUrl) setBaseUrl(data.apiBaseUrl)
+        if (typeof data?.apiModel === 'string') setModel(data.apiModel)
       })
       .catch(() => {
         if (alive) setConfigured(false)
@@ -69,6 +77,29 @@ export const SharedApiKeyField = () => {
       setError(problem instanceof Error ? problem.message : String(problem))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const saveConfig = async () => {
+    if (savingConfig) return
+    setSavingConfig(true)
+    setConfigError('')
+    setConfigNotice('')
+    try {
+      const response = await fetch('/api/admin/api-config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ baseUrl: baseUrl.trim(), model: model.trim() }),
+      })
+      const body = (await response.json().catch(() => ({}))) as { error?: unknown }
+      if (!response.ok) {
+        throw new Error(typeof body.error === 'string' ? body.error : '保存失败')
+      }
+      setConfigNotice('已保存')
+    } catch (problem) {
+      setConfigError(problem instanceof Error ? problem.message : String(problem))
+    } finally {
+      setSavingConfig(false)
     }
   }
 
@@ -139,6 +170,48 @@ export const SharedApiKeyField = () => {
           <div style={{ marginTop: 4, fontSize: 12, color: '#0a8f5b' }}>{notice}</div>
         ) : null}
         {error ? <div className={styles.error}>{error}</div> : null}
+        <div style={{ marginTop: 18, borderTop: '1px solid var(--dsw-alias-line-1)', paddingTop: 14 }}>
+          <div className={styles.label}>{t('settingsApiBaseUrl')}</div>
+          <div className={styles.apiKeyInput}>
+            <input
+              type="url"
+              placeholder="https://api.deepseek.com"
+              spellCheck={false}
+              value={baseUrl}
+              onChange={(event) => setBaseUrl(event.target.value)}
+            />
+          </div>
+          <div className={styles.label} style={{ marginTop: 10 }}>{t('settingsApiModel')}</div>
+          <div className={styles.apiKeyInput}>
+            <input
+              type="text"
+              placeholder="deepseek-chat"
+              spellCheck={false}
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) void saveConfig()
+              }}
+            />
+            <span className={styles.divider} />
+            <button
+              type="button"
+              className={styles.confirm}
+              disabled={savingConfig}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void saveConfig()}
+            >
+              {savingConfig ? t('apiKeyVerifying') : t('settingsSave')}
+            </button>
+          </div>
+          <div style={{ marginTop: 4, fontSize: 11, lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' }}>
+            {t('settingsApiHint')}
+          </div>
+          {configNotice ? (
+            <div style={{ marginTop: 4, fontSize: 12, color: '#0a8f5b' }}>{configNotice}</div>
+          ) : null}
+          {configError ? <div className={styles.error}>{configError}</div> : null}
+        </div>
       </div>
     </div>
   )

@@ -88,6 +88,41 @@ form.addEventListener('submit', async (event) => {
 })
 </script></body></html>`
 
+export const setupPage = (error = '') => `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>初始化 · DeepSeek</title>
+<script>try{var p=localStorage.getItem('chat-demo:theme-preference');if(p==='light'||p==='dark')document.documentElement.dataset.theme=p}catch(e){}</script>
+<style>${loginCss}</style></head>
+<body><main class="login">
+<img class="logo" src="/brand/logo-blue.svg" alt="DeepSeek">
+<h1>首次设置</h1>
+<p class="sub">为管理员账户设置一个登录密码（至少 8 位）</p>
+<form id="form">
+  <div class="field"><input id="pw" type="password" placeholder="设置密码" autocomplete="new-password" autofocus required aria-label="设置管理员密码"></div>
+  <div class="field" style="margin-top:12px"><input id="pw2" type="password" placeholder="再次输入密码" autocomplete="new-password" required aria-label="确认管理员密码"></div>
+  <button id="submit" type="submit">完成设置</button>
+  <p id="msg" class="msg err">${error ? escapeHtml(error) : ''}</p>
+</form>
+<p class="caveat">该密码用于所有设备的登录，请妥善保管</p>
+</main><script>
+${sharedJs}
+const form = $('form')
+form.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const password = $('pw').value
+  if (password.length < 8) { msg($('msg'), '密码至少 8 位', false); return }
+  if (password !== $('pw2').value) { msg($('msg'), '两次输入的密码不一致', false); return }
+  const button = $('submit'); button.disabled = true
+  try {
+    const response = await fetch('/api/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) })
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok) { msg($('msg'), body.error || '设置失败', false); return }
+    location.replace('/')
+  } catch (error) { msg($('msg'), '无法连接服务器', false) }
+  finally { button.disabled = false }
+})
+</script></body></html>`
+
 const escapeHtml = (value) =>
   String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 
@@ -126,6 +161,14 @@ export const adminPage = () => `<!doctype html>
   </div>
 
   <div class="panel">
+    <h2>上游 API</h2>
+    <p class="small muted">支持任何兼容 Anthropic / DeepSeek 接口的第三方或自建端点；模型名留空则沿用请求内的模型。</p>
+    <div class="row"><input id="api-base" placeholder="https://api.deepseek.com" spellcheck="false" class="grow"></div>
+    <div class="row" style="margin-top:10px"><input id="api-model" placeholder="模型名称（可选）" spellcheck="false" class="grow"><button type="button" id="save-api-config">保存</button></div>
+    <p id="api-config-msg" class="msg"></p>
+  </div>
+
+  <div class="panel">
     <h2>修改管理员密码</h2>
     <p class="small muted">修改后不会踢出已登录设备，需要的话请在上面手动踢出。</p>
     <div class="row"><input id="pw-old" type="password" placeholder="当前密码" class="grow"><input id="pw-new" type="password" placeholder="新密码（至少 8 位）" class="grow"><button type="button" id="save-pw">修改</button></div>
@@ -154,6 +197,8 @@ const load = async () => {
   $('stat-sessions').textContent = data.stats.sessions
   $('stat-messages').textContent = data.stats.messages
   $('stat-key').textContent = data.apiKeySet ? '已配置' : '未配置'
+  $('api-base').value = data.apiBaseUrl || ''
+  $('api-model').value = data.apiModel || ''
   const rows = data.devices.map((device) => {
     const tr = document.createElement('tr')
     const cell = (text, className) => {
@@ -216,6 +261,10 @@ $('kick-all').addEventListener('click', async () => {
 $('save-key').addEventListener('click', async () => {
   try { await request('/api/admin/api-key', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ apiKey: $('api-key').value }) }); $('api-key').value = ''; await load(); $('key-msg').textContent = '已保存'; $('key-msg').className = 'msg ok' }
   catch (error) { $('key-msg').textContent = error.message; $('key-msg').className = 'msg err' }
+})
+$('save-api-config').addEventListener('click', async () => {
+  try { await request('/api/admin/api-config', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ baseUrl: $('api-base').value, model: $('api-model').value }) }); $('api-config-msg').textContent = '已保存'; $('api-config-msg').className = 'msg ok' }
+  catch (error) { $('api-config-msg').textContent = error.message; $('api-config-msg').className = 'msg err' }
 })
 $('save-pw').addEventListener('click', async () => {
   try { await request('/api/admin/password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ oldPassword: $('pw-old').value, newPassword: $('pw-new').value }) }); $('pw-old').value = ''; $('pw-new').value = ''; $('pw-msg').textContent = '密码已修改'; $('pw-msg').className = 'msg ok' }

@@ -67,25 +67,42 @@ export const generatePassword = (length = 16) => {
 let config = null
 let initialPassword = null
 
+const DEFAULT_API_BASE_URL = 'https://api.deepseek.com'
+
 export const loadConfig = () => {
   if (config) return config
   if (existsSync(CONFIG_FILE)) {
     config = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'))
+    let dirty = false
     if (!config.secret) {
       config.secret = randomBytes(32).toString('hex')
-      saveConfig()
+      dirty = true
     }
+    if (typeof config.apiBaseUrl !== 'string') {
+      config.apiBaseUrl = DEFAULT_API_BASE_URL
+      dirty = true
+    }
+    if (typeof config.apiModel !== 'string') {
+      config.apiModel = ''
+      dirty = true
+    }
+    if (dirty) saveConfig()
     return config
   }
-  initialPassword = process.env.DLC_INITIAL_PASSWORD || generatePassword(16)
+  // 首次启动：优先使用环境变量指定的初始密码；否则留空，交给首次设置界面
+  initialPassword = process.env.DLC_INITIAL_PASSWORD || null
   config = {
-    passwordHash: hashPassword(initialPassword),
+    passwordHash: initialPassword ? hashPassword(initialPassword) : '',
     secret: randomBytes(32).toString('hex'),
     apiKey: '',
+    apiBaseUrl: DEFAULT_API_BASE_URL,
+    apiModel: '',
     createdAt: Date.now(),
   }
   saveConfig()
-  atomicWrite(path.join(DATA_DIR, 'initial-password.txt'), initialPassword + '\n')
+  if (initialPassword) {
+    atomicWrite(path.join(DATA_DIR, 'initial-password.txt'), initialPassword + '\n')
+  }
   return config
 }
 
@@ -98,6 +115,9 @@ export const getConfig = () => loadConfig()
 
 export const getInitialPassword = () => initialPassword
 
+/** 尚未设置管理员密码 → 需要走首次设置界面 */
+export const isSetupRequired = () => !loadConfig().passwordHash
+
 export const setPassword = (password) => {
   config.passwordHash = hashPassword(password)
   saveConfig()
@@ -109,6 +129,23 @@ export const setApiKey = (apiKey) => {
 }
 
 export const getApiKey = () => loadConfig().apiKey
+
+export const getApiBaseUrl = () => {
+  const value = String(loadConfig().apiBaseUrl || '').trim()
+  return value || DEFAULT_API_BASE_URL
+}
+
+export const setApiBaseUrl = (baseUrl) => {
+  config.apiBaseUrl = String(baseUrl || '').trim() || DEFAULT_API_BASE_URL
+  saveConfig()
+}
+
+export const getApiModel = () => String(loadConfig().apiModel || '').trim()
+
+export const setApiModel = (model) => {
+  config.apiModel = String(model || '').trim()
+  saveConfig()
+}
 
 export const getSecret = () => loadConfig().secret
 

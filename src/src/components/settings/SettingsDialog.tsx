@@ -61,6 +61,7 @@ const allSections: { value: SettingsSection; label: TranslationKey; icon: ReactN
   },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
   { value: 'admin', label: 'settingDialogAsideAdminOptionLabel', icon: <IconUser16 /> },
+  { value: 'about', label: 'settingDialogAsideAboutOptionLabel', icon: <IconFollowsystemOutline16 /> },
 ]
 
 const SettingsContent = ({
@@ -126,6 +127,8 @@ const SettingsContent = ({
             </>
           ) : activeSection === 'admin' ? (
             <AdminPanel />
+          ) : activeSection === 'about' ? (
+            <AboutPanel />
           ) : (
             <>
               <ApiKeyField editor={apiKeyEditor} />
@@ -479,6 +482,32 @@ const errorStatus = (key: TranslationKey, error: unknown): Status => ({
     : { params: { message: error instanceof Error ? error.message : String(error) } }),
   error: true,
 })
+
+const AboutPanel = () => {
+  const t = useTranslate()
+  return (
+    <div className={styles.cell}>
+      <div className={styles.text}>
+        <div className={styles.label}>Deepseek-local-WEB-chat</div>
+        <div className={styles.description}>{t('settingsAboutDesc')}</div>
+        <dl style={{ margin: '14px 0 0', display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '8px 16px', fontSize: 13 }}>
+          <dt style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{t('settingsAboutVersion')}</dt>
+          <dd style={{ margin: 0 }}>0.1.4</dd>
+          <dt style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{t('settingsAboutBasedOn')}</dt>
+          <dd style={{ margin: 0 }}>
+            <a href="https://github.com/deepseek-ai/chat-demo" target="_blank" rel="noreferrer">
+              deepseek-ai/chat-demo v0.1.4
+            </a>
+          </dd>
+          <dt style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{t('settingsAboutStack')}</dt>
+          <dd style={{ margin: 0 }}>React 18 · rspack · Zustand · Node.js</dd>
+          <dt style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{t('settingsAboutLicense')}</dt>
+          <dd style={{ margin: 0 }}>MIT</dd>
+        </dl>
+      </div>
+    </div>
+  )
+}
 
 const SettingCell = ({
   label,
